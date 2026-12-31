@@ -18,6 +18,7 @@ use smooth_core::config::{
     Agents, AppsAs, AppsOn, Backing, Config, Corner, DiskShows, Edge, Glass, GpuShows, Hide, Island, MotionSpeed, MotionStyle, Scrolling, Showing, Shows, StartButton, Symbol, TellOn, Theme, Tile,
 };
 use smooth_core::edit::TextBox;
+use smooth_core::groups::{self, Groups};
 use smooth_core::i18n::{comma, pair, tr};
 use smooth_core::jumps::{has_recent, Group};
 use smooth_core::lyrics::{self, Song};
@@ -83,6 +84,8 @@ pub enum Tick {
     Lyrics,
     /// A shortcut has rested over another shortcut.
     StartGroup,
+    /// An app has been held over another one for as long as it takes to group them.
+    Join,
     /// The pointer left a preview.
     Unhover,
     /// Nothing has come of what was started.
@@ -305,6 +308,8 @@ pub struct App {
     pub last: (i32, i32),
     /// Cursor position when the switcher opened; hover selection waits until it moves.
     pub switch_cursor: Option<(i32, i32)>,
+    /// The button that a dragged app is held over: its picture, and what it is among the pins.
+    pub joining: Option<(String, String)>,
     /// Where and when a click opened the panel.
     pub opened: Option<((i32, i32), Instant)>,
     /// The screen the windows to choose from were gathered for.
@@ -506,6 +511,7 @@ impl App {
             pointer: None,
             last: (0, 0),
             switch_cursor: None,
+            joining: None,
             opened: None,
             switch_on: 0,
             finger: None,
@@ -895,6 +901,7 @@ impl App {
     fn tick(&mut self, t: Tick) {
         match t {
             Tick::StartGroup => self.arm_start_group(),
+            Tick::Join => self.join_held(),
             Tick::Minute => {
                 let was = std::mem::replace(&mut self.st.now, util::local_now());
                 let was_day = was.div_euclid(86_400);
@@ -1794,8 +1801,10 @@ impl App {
                 st.apps.retain(|a| a.id != id);
                 st.icons.borrow_mut().remove(&id);
                 let bar = st.pins().contains(&id).then(|| st.pins().to_vec());
-                if st.cfg.bar.start_pins.as_ref().is_some_and(|v| v.contains(&id)) || bar.is_some() {
+                let grouped = st.cfg.groups.list.holding(&id).is_some();
+                if st.cfg.bar.start_pins.as_ref().is_some_and(|v| v.contains(&id)) || bar.is_some() || grouped {
                     self.set(|c| {
+                        c.groups.list.take_out(&id);
                         if let Some(start) = &mut c.bar.start_pins {
                             start.set_pin(&id, false);
                         }
@@ -2119,6 +2128,8 @@ impl App {
         self.st.pin_drag = None;
         self.st.start_folder = None;
         self.cancel(Tick::StartGroup);
+        self.joining = None;
+        self.cancel(Tick::Join);
         self.st.tray_drag = None;
         self.gfx.recover();
         if self.build().is_ok() {
@@ -2338,7 +2349,9 @@ impl App {
             pins.mend(|id| smooth_core::tasks::mend_pin(id, &st.shortcuts, &apps, &shared));
         }
         st.taskbar_pins = mend(&st.taskbar_pins);
-        self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
+        let mut list = st.cfg.groups.list.clone();
+        list.mend(|id| smooth_core::tasks::mend_pin(id, &st.shortcuts, &apps, &shared));
+        self.set(|c| (c.bar.pins, c.bar.start_pins, c.groups.list) = (bar, start, list));
     }
 
     /// Pin what was dropped between the apps to that place.
@@ -2415,7 +2428,8 @@ impl App {
                 st.closed.retain(|c| *c != t.id);
                 st.closed.insert(0, t.id.clone());
             }
-            let known = |id: &&str| st.apps.iter().any(|a| a.id == **id) && !st.cfg.bar.hidden_apps.iter().any(|h| h == *id);
+            let grouped = |id: &str| st.cfg.groups.list.holding(id).is_some_and(|g| pins.contains(&groups::key(g.id)));
+            let known = |id: &&str| st.apps.iter().any(|a| a.id == **id) && !grouped(id) && !st.cfg.bar.hidden_apps.iter().any(|h| h == *id);
             let lately = st.closed.iter().map(String::as_str).chain(st.screen.lately()).filter(known);
             tasks.extend(smooth_core::tasks::recent(&tasks, lately, st.cfg.bar.recent.into()));
         }
@@ -2446,6 +2460,9 @@ impl App {
         self.activated();
         // The last window of the app that is being looked at is gone, so there is nothing to look at.
         if matches!(self.panel(), Some(What::Windows(id)) if !self.st.owner.values().any(|o| o == id)) {
+            self.close(!self.soft);
+        }
+        if matches!(self.panel(), Some(What::Group(id)) if self.st.cfg.groups.list.group(*id).is_none_or(|g| g.apps.is_empty())) {
             self.close(!self.soft);
         }
         // Nor is there anything left when all apps have room on the bar again.
@@ -2690,7 +2707,7 @@ impl App {
             What::Widget(i) => *i,
             What::Weather | What::Calendar | What::Quick(_) => Island::Status,
             What::Start if floats(&self.st, &what) => Island::Apps,
-            What::Windows(_) => Island::Apps,
+            What::Windows(_) | What::Group(_) => Island::Apps,
             _ => Island::Pill,
         };
         let from = from.or_else(|| {
@@ -2837,6 +2854,10 @@ impl App {
             }
             What::Settings(_) => {
                 self.st.drafts.remove(&Field::Find);
+                self.st.drafts.remove(&Field::GroupApps);
+                self.st.group = None;
+                self.st.picked.clear();
+                self.st.at_group = false;
                 let c = &self.st.cfg;
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Words, &c.pill.words), (Field::Engine, &c.search.own), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
@@ -3596,10 +3617,15 @@ impl App {
             jobs::GITHUB.next();
             self.later(Tick::Github, 0);
         }
-        if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps || was.bar.always_show != now.bar.always_show || was.bar.recent != now.bar.recent {
+        if was.bar.pins != now.bar.pins
+            || was.bar.hidden_apps != now.bar.hidden_apps
+            || was.bar.always_show != now.bar.always_show
+            || was.bar.recent != now.bar.recent
+            || was.groups.list != now.groups.list
+        {
             self.windows();
         }
-        if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
+        if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins || was.groups.list != now.groups.list {
             crate::search::pins_changed(&mut self.st);
         }
         if was.bar.adapter != now.bar.adapter {

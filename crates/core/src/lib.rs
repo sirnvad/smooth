@@ -18,6 +18,7 @@ pub mod feeds;
 pub mod finger;
 pub mod flow;
 pub mod gpu;
+pub mod groups;
 pub mod habits;
 pub mod hush;
 pub mod i18n;

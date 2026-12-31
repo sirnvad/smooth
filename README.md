@@ -110,6 +110,7 @@ language is [a small change](CONTRIBUTING.md#languages).
 | wheel over the pill or the status | volume. *Settings → Bar → Mouse wheel over the bar* makes it switch virtual desktops instead, over every island |
 | middle click on an app | new window by default. Turn on *Settings → Apps and windows → Middle-click to close an app* to close all its windows instead |
 | drag a pinned app in Start | put it where you like; dropped on another app it makes a folder. <kbd>Ctrl</kbd> with an arrow does the same without a mouse |
+| hold a dragged app over another one on the bar for 3 seconds | the two become a group with a name. Point at a group or click it to open it. *Settings → App groups* has the rest |
 | <kbd>Shift</kbd>+click on an app | new window |
 | wheel over an app | goes through its windows or changes its volume, once *Settings → Apps and windows → Scrolling over an app* says so |
 | click on an app with several windows | the next one. *Settings → Apps and windows → Several windows of an app* can show all of them instead, or give each an icon |

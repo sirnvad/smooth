@@ -51,6 +51,7 @@ fn brings_nothing(a: &Act) -> bool {
         Act::None
             | Act::Pin(_)
             | Act::Unpin(_)
+            | Act::Grouping(Grouping::Ungroup(_) | Grouping::Out(_) | Grouping::Into(..))
             | Act::StartPin(..)
             | Act::ResetIcon(_)
             | Act::HideApp(_)
@@ -128,7 +129,7 @@ impl App {
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
             Act::Open(w) => {
-                let from = matches!(w, What::Windows(_)).then_some(at.from);
+                let from = matches!(w, What::Windows(_) | What::Group(_)).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
             }
             Act::Toggle(What::Start) if self.st.cfg.search.windows_start => {
@@ -139,7 +140,7 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = (floats(&self.st, &w) || matches!(w, What::Widget(smooth_core::config::Island::Apps))).then_some(at.from);
+                    let from = (floats(&self.st, &w) || matches!(w, What::Widget(smooth_core::config::Island::Apps) | What::Group(_))).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
@@ -212,6 +213,7 @@ impl App {
                 self.st.drafts.insert(Field::FolderName, name);
                 self.set_field(Some(Field::FolderName));
             }
+            Act::Grouping(g) => self.grouping(g, at),
             Act::TakePins => jobs::start_pins(&self.link),
             Act::AppFolder(name) => {
                 if !self.st.open_folders.remove(&name) {
@@ -1002,8 +1004,8 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips | Field::Find => {}
-            Field::FolderName => self.set_field(None),
+            Field::Search | Field::Filter | Field::Clips | Field::Find | Field::GroupApps => {}
+            Field::FolderName | Field::GroupName => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -1094,6 +1096,7 @@ impl App {
                     self.arrange(|p| p.rename(id, &t));
                 }
             }
+            Field::GroupName => self.commit_group_name(&t),
             Field::Name => self.set(|c| c.general.name = t),
             Field::Words => self.set(|c| c.pill.words = t),
             Field::Engine => {

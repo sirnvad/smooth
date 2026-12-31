@@ -299,6 +299,19 @@ Windows asks every shell hook where a window goes when it is minimised (`HSHELL_
 main thread may be waiting for the next frame then, so the hook has a thread of its own (`win::listener`). It knows where the icons on the bar
 rest and passes everything else on. The animation is still the one of Windows.
 
+## Groups of apps
+
+A group is a pin like any other: `group:<id>` in `bar.pins`, and `core/groups.rs` keeps what is behind the number in `[groups]`.
+An app is in one group at most and leaves the pins when it goes in; while it runs, it has its usual button next to the pins.
+A group on the bar without apps is taken off the bar, but stays in the settings.
+
+An app that is dragged lies on another one within 12 units of its middle. There the other does not make way, an outline closes
+around it, and after three seconds (`Tick::Join`) the two are a group, without letting go. The outline is one animation of the
+compositor. Farther off, the drag puts the icons in order as ever.
+
+Which apps go together by themselves is decided by their names and programs (`groups::kind`); a new group needs two of them, and what is
+in a group already stays there.
+
 ## The profiles of a browser
 
 A window can have an app id of its own. Browsers give the windows of every profile but the first the id of the browser and something after a
@@ -622,7 +635,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 
 - `smooth --try` starts beside the taskbar and takes no keys.
 - `smooth --render <view> out.png [light] [pl|ru] [scale=1.5] [scroll=300] [set=status.seconds=true] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
-  `month`, `calendar`, `notes`, `notes-many`, `note`, `start`, `start-insert`, `start-new-folder`, `start-folders`, `start-folder`, `start-rename`, `search`, `clips`, `clips-pictures`, `clips-large`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `pill-weather`, `pill-music-lyrics`, `lyrics`, `bar-quiet`, `update`, `updating`…
+  `month`, `calendar`, `notes`, `notes-many`, `note`, `start`, `start-insert`, `start-new-folder`, `start-folders`, `start-folder`, `start-rename`, `bar-groups`, `group`, `group-rename`, `group-large`, `group-plain`, `menu-group`, `groups-edit`, `groups-pick`, `groups-find`, `search`, `clips`, `clips-pictures`, `clips-large`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `pill-weather`, `pill-music-lyrics`, `lyrics`, `bar-quiet`, `update`, `updating`…
 - `smooth --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
 - `SMOOTH_HOME` is the data folder. Two copies with different folders can run at once.

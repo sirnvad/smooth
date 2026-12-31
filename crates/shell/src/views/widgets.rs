@@ -5,6 +5,7 @@ use crate::ui::*;
 use smooth_core::config::{Count, Island, Showing, Units};
 use smooth_core::date::{Date, DAY};
 use smooth_core::feeds::air_level;
+use smooth_core::groups::{self, Groups};
 use smooth_core::i18n::{capital, pair, plural, span, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
@@ -189,7 +190,10 @@ fn more_apps(ui: &mut Ui) {
             let AppButton { name, act, menu, .. } = button(st, t);
             ui.spot(r, &name, 14.0, act).alt = menu;
             let icon = rect(r.cx() - 18.0, r.y + 12.0, 36.0, 36.0);
-            ui.picture(&IconRef::App(t.id.clone()), icon);
+            match groups::of(&t.id).and_then(|id| st.cfg.groups.list.group(id)) {
+                Some(g) => draw_sprite(ui.p, &c, &Drawn::group(st, &g.apps), icon),
+                None => ui.picture(&IconRef::App(t.id.clone()), icon),
+            }
             if let Some(b) = st.badge(t) {
                 b.draw(ui.p, b.place(icon));
             }

@@ -142,6 +142,39 @@ impl Frame {
     }
 }
 
+/// A place that waits for something: an outline closes around it in the time that is left.
+pub struct Wait {
+    pub visual: ShapeVisual,
+}
+impl Wait {
+    pub fn new(gfx: &Gfx, (w, h): (f32, f32), radius: f32, line: f32, col: Color, time: Duration) -> Result<Wait> {
+        let c = &gfx.compositor;
+        let visual = c.CreateShapeVisual()?;
+        visual.SetSize(v2(w, h))?;
+        let around = |by: f32| -> Result<CompositionRoundedRectangleGeometry> {
+            let geo = c.CreateRoundedRectangleGeometry()?;
+            geo.SetOffset(v2(by, by))?;
+            geo.SetSize(v2(w - 2.0 * by, h - 2.0 * by))?;
+            geo.SetCornerRadius(v2(radius - by, radius - by))?;
+            Ok(geo)
+        };
+        let ground = c.CreateSpriteShapeWithGeometry(&around(0.0)?)?;
+        ground.SetFillBrush(&c.CreateColorBrushWithColor(ui_color(col.alpha(0.22)))?)?;
+        let geo = around(line / 2.0)?;
+        let outline = c.CreateSpriteShapeWithGeometry(&geo)?;
+        outline.SetStrokeThickness(line)?;
+        outline.SetStrokeBrush(&c.CreateColorBrushWithColor(ui_color(col))?)?;
+        visual.Shapes()?.Append(&ground)?;
+        visual.Shapes()?.Append(&outline)?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, 0.0)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, 1.0, &c.CreateLinearEasingFunction()?)?;
+        a.SetDuration(span(time))?;
+        geo.StartAnimation(h!("TrimEnd"), &a)?;
+        Ok(Wait { visual })
+    }
+}
+
 /// Bars that dance to the music.
 pub struct Wave {
     pub visual: ShapeVisual,

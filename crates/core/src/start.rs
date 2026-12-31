@@ -1,4 +1,5 @@
 //! The pinned grid in Start. Folder ids survive a rename, a move and changes to shortcuts.
+use crate::groups::{self, Group};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -146,8 +147,15 @@ impl Pin {
 }
 
 impl StartPins {
-    pub fn from_bar(ids: &[String]) -> Self {
-        Self(ids.iter().cloned().map(Pin::App).collect())
+    /// A group on the bar is a folder in Start.
+    pub fn from_bar(ids: &[String], all: &[Group]) -> Self {
+        let pin = |id: &String| match groups::of(id) {
+            None => Some(Pin::App(id.clone())),
+            Some(n) => all.iter().find(|g| g.id == n).map(|g| Pin::Folder(Folder { id: n, name: g.name.clone(), apps: g.apps.clone() })),
+        };
+        let mut pins = Self(ids.iter().filter_map(pin).collect());
+        pins.repair();
+        pins
     }
 
     pub fn folder(&self, id: u32) -> Option<&Folder> {
@@ -349,7 +357,7 @@ mod tests {
     }
 
     fn pins() -> StartPins {
-        StartPins::from_bar(&["a".into(), "b".into(), "c".into()])
+        StartPins::from_bar(&["a".into(), "b".into(), "c".into()], &[])
     }
 
     #[test]
@@ -508,6 +516,14 @@ mod tests {
         assert!(!p.contains("a") && p.contains("b"));
         p.set_pin("b", false);
         assert!(p.0.is_empty());
+    }
+
+    #[test]
+    fn a_group_on_the_bar_is_a_folder_in_start() {
+        let g = |id, apps: &[&str]| Group { id, name: "Work".into(), apps: apps.iter().map(|a| a.to_string()).collect() };
+        let pins = StartPins::from_bar(&["x".into(), "group:4".into(), "group:5".into(), "group:6".into()], &[g(4, &["a", "b"]), g(5, &["c"])]);
+        assert_eq!(pins.tiles(None).unwrap(), [Tile::App("x".into()), Tile::Folder(4), Tile::App("c".into())]);
+        assert_eq!(pins.folder(4).unwrap().apps, ["a", "b"]);
     }
 
     #[test]

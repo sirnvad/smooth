@@ -12,11 +12,12 @@ use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev, Touch};
 use smooth_compose::reading::starts_rtl;
-use smooth_core::config::{Bar, General, Island, Scrolling, TrayDrop, Wheel};
+use smooth_core::config::{Bar, General, Island, OpenOn, Scrolling, TrayDrop, Wheel};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::finger::{self, Finger, Lift, Step, Under};
+use smooth_core::groups;
 use smooth_core::i18n::{plural, tr};
-use smooth_core::layout::{drop_at, drop_index, move_item, Item, Seat};
+use smooth_core::layout::{drop_at, drop_index, lies_on, move_item, Item, Seat};
 use smooth_core::start::{Drag, Target, Tile};
 use smooth_core::{rect, Rect};
 use smooth_platform::{apps, audio, clipboard, keys, util, wins};
@@ -86,7 +87,7 @@ fn reach(st: &State, monitor: isize, slot: Slot, act: &Act) -> Option<Reach> {
             [w] => Some(Reach::Window(w.hwnd)),
             _ => Some(Reach::Panel(What::Windows(id.clone()))),
         },
-        (Slot::Bar(_), Act::Toggle(w @ What::Widget(Island::Apps))) => Some(Reach::Panel(w.clone())),
+        (Slot::Bar(_), Act::Toggle(w @ (What::Widget(Island::Apps) | What::Group(_)))) => Some(Reach::Panel(w.clone())),
         (Slot::Bar(_), Act::ShowDesktop) => Some(Reach::Desktop),
         (Slot::Pop, Act::Window(w)) | (Slot::Bar(_) | Slot::Pop, Act::One(_, w)) => Some(Reach::Window(*w)),
         _ => None,
@@ -118,6 +119,8 @@ pub const RESTS: Duration = Duration::from_secs(4);
 const APP_DRAG: f32 = 5.0;
 /// How long an app rests on another one before the folder of the two shows.
 const GROUP_DELAY: u64 = 220;
+/// How near the middle of another icon a dragged one lies on it, and how far past that the other makes way.
+const ON_ICON: f32 = 12.0;
 const ISLAND_DRAG: f32 = 9.0;
 const TAKE_DRAG: f32 = 6.0;
 /// A click on a preview may be a hurried one.
@@ -528,7 +531,7 @@ impl App {
         // Whoever has just called the bar is still looking for something, not pointing at it.
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
         let windows = match &spot {
-            Some((Act::App(id), _)) => hit.filter(|h| matches!(h.1, Slot::Bar(_))).and_then(|h| self.index(h.0)).filter(|n| self.st.previewed(id, self.screens[*n].m.id)).map(|_| id.clone()),
+            Some((act, _)) => hit.filter(|h| matches!(h.1, Slot::Bar(_))).and_then(|h| self.previewed(act, self.screens[self.index(h.0)?].m.id)),
             _ => None,
         };
         // The pictures of its windows are what one points at an app for.
@@ -536,9 +539,9 @@ impl App {
         if self.soft {
             let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.panel().and_then(crate::overlay::panel_owner) == Some(i)));
             match (&windows, self.panel()) {
-                (Some(a), Some(What::Windows(b))) if a == b => self.cancel(Tick::Unhover),
+                (Some(a), Some(b)) if a == b => self.cancel(Tick::Unhover),
                 // From one app to the next without waiting.
-                (Some(_), Some(What::Windows(_))) => {
+                (Some(_), Some(What::Windows(_) | What::Group(_))) => {
                     self.cancel(Tick::Unhover);
                     self.after(Tick::Tip, 60);
                 }
@@ -553,6 +556,14 @@ impl App {
             self.after(Tick::Tip, 140);
         } else if windows.is_some() && self.shown.panel.is_none() || windows.is_none() && spot.is_some_and(|s| s.1.is_some()) {
             self.after(Tick::Tip, rest);
+        }
+    }
+    /// What opens by itself above a button of the bar that is pointed at: the windows of an app, or a group.
+    fn previewed(&self, act: &Act, monitor: isize) -> Option<What> {
+        match act {
+            Act::App(id) if self.st.previewed(id, monitor) => Some(What::Windows(id.clone())),
+            Act::Toggle(w @ What::Group(_)) if self.st.cfg.groups.open == OpenOn::Hover => Some(w.clone()),
+            _ => None,
         }
     }
     fn hide_tip(&mut self) {
@@ -601,13 +612,11 @@ impl App {
             }
             return;
         }
-        if let (Act::App(id), Slot::Bar(_)) = (&s.act, slot) {
-            if self.st.previewed(id, mon) {
-                if self.soft || self.shown.panel.is_none() {
-                    self.open_soft(What::Windows(id.clone()), mon, r);
-                }
-                return;
+        if let Some(w) = self.previewed(&s.act, mon).filter(|_| matches!(slot, Slot::Bar(_))) {
+            if self.soft || self.shown.panel.is_none() {
+                self.open_soft(w, mon, r);
             }
+            return;
         }
         if matches!(s.act, Act::Open(What::Shot)) && self.shown.panel.is_none() {
             return self.open_soft(What::Shot, mon, r);
@@ -718,8 +727,10 @@ impl App {
             return;
         };
         let place = place.unwrap();
-        if self.st.field == Some(Field::FolderName) && !matches!(spot.act, Act::Field(Field::FolderName)) {
-            self.set_field(None);
+        if let Some(f @ (Field::FolderName | Field::GroupName)) = self.st.field {
+            if !matches!(spot.act, Act::Field(x) if x == f) {
+                self.set_field(None);
+            }
         }
         // A tray right-click hands focus over on release, after the click is confirmed.
         if button != Button::Right || !matches!(spot.alt, Act::TrayMenu(_)) {
@@ -847,7 +858,7 @@ impl App {
                 self.feel(n, slot, place, None);
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
-            Grab::App(id, _) => self.drop_app(n, &id),
+            Grab::App(..) => self.drop_app(n),
             Grab::Start { win, .. } => {
                 self.cancel(Tick::StartGroup);
                 self.dirty |= topic::SEARCH;
@@ -882,9 +893,9 @@ impl App {
                 }
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
-            Grab::App(id, win) => {
+            Grab::App(_, win) => {
                 if let Some(n) = self.index(win) {
-                    self.drop_app(n, &id);
+                    self.drop_app(n);
                 }
             }
             Grab::Start { win, .. } => {
@@ -1025,14 +1036,20 @@ impl App {
         let start = edge.turn((s.rect.x, s.rect.y)).0;
         // In the order of the icons, which can be from right to left.
         let way = if crate::layout::mirrored(&self.st) { -1.0 } else { 1.0 };
-        let all: Vec<_> = s.page.out.spots.iter().filter_map(|p| Some((p, p.drag.as_ref()?, p.act.app()?))).collect();
+        let all: Vec<_> = s.page.out.spots.iter().filter_map(|p| Some((p, p.drag.as_ref()?, p.act.pin()?))).collect();
         let Some(from) = all.iter().position(|c| *c.1 == key) else { return };
         let centres: Vec<(String, f32)> = all.iter().map(|(p, _, id)| (id.to_string(), way * (edge.turn(p.r.center_point()).0 + start))).collect();
+        let keys: Vec<String> = all.iter().map(|c| c.1.clone()).collect();
         // Not over the Start button or another island.
         let at = way * (way * x).clamp(centres[0].1, centres[centres.len() - 1].1) - start;
         let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| s.page.carry(edge, &key, at, scale));
-        // The others make room.
-        let to = drop_index(&centres.iter().map(|c| c.1).collect::<Vec<_>>(), from, way * x);
+        // The others make room, unless it is held over one that it could join.
+        let app = &centres[from].0;
+        let past = if self.st.cfg.groups.by_drag && groups::of(app).is_none() { ON_ICON } else { 0.0 };
+        let along: Vec<f32> = centres.iter().map(|c| c.1).collect();
+        let on = lies_on(&along, from, way * x, past).filter(|i| self.joins(app, &centres[*i].0)).map(|i| (keys[i].clone(), centres[i].0.clone()));
+        self.hold_over(n, on);
+        let to = drop_index(&along, from, way * x, past);
         // The windows of an app stay together.
         if centres[to].0 != centres[from].0 {
             let place = |st: &State, k: &str| st.order.iter().position(|o| o == k);
@@ -1042,7 +1059,8 @@ impl App {
             }
         }
     }
-    fn drop_app(&mut self, n: usize, _id: &str) {
+    pub fn drop_app(&mut self, n: usize) {
+        self.hold_over(n, None);
         let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| s.page.held = None);
         self.dirty |= topic::APPS;
         let pins: Vec<String> = self.st.order.iter().filter(|o| self.st.pins().contains(o)).cloned().collect();
@@ -1448,6 +1466,12 @@ impl App {
         match k {
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if ctrl && !menu && self.move_tile(k) => return,
             VK_ESCAPE if menu => return self.leave_menu(),
+            VK_ESCAPE if self.st.field == Some(Field::GroupName) => {
+                // The name stays as it was.
+                let was = self.st.edited().map_or(String::new(), |g| g.name.clone());
+                self.st.drafts.insert(Field::GroupName, TextBox::new(&was));
+                return self.set_field(None);
+            }
             VK_ESCAPE if self.st.start_folder.is_some() => {
                 if self.st.field == Some(Field::FolderName) {
                     self.st.drafts.remove(&Field::FolderName);
@@ -1458,7 +1482,7 @@ impl App {
             VK_ESCAPE if self.st.peek && self.panel() == Some(&What::Clips) => return self.peek(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Find) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Find | Field::GroupApps) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);
@@ -1834,7 +1858,12 @@ impl App {
                 // Counted along the bar of the main screen, whatever the others show.
                 let at = At { monitor: self.st.main, ..self.keyboard() };
                 if let Some(id) = self.st.apps_on(at.monitor).get(n).map(|t| t.id.clone()) {
-                    self.act(if new { Act::NewWindow(id) } else { Act::App(id) }, at);
+                    let act = match groups::of(&id) {
+                        Some(group) => Act::Toggle(What::Group(group)),
+                        None if new => Act::NewWindow(id),
+                        None => Act::App(id),
+                    };
+                    self.act(act, at);
                 }
             }
             Key::VolumeUp => self.volume(2),
@@ -2238,7 +2267,7 @@ impl App {
             let s = self.screens[n].surface(slot)?;
             let along = |p: (f32, f32)| self.screens[n].edge.turn(p).0;
             let at = along((x - s.rect.x, y - s.rect.y));
-            let mut before = s.page.out.spots.iter().filter(|p| along(p.r.center_point()) < at).filter_map(|p| p.act.app().cloned());
+            let mut before = s.page.out.spots.iter().filter(|p| along(p.r.center_point()) < at).filter_map(|p| p.act.pin());
             return Some(Goal::Pin(before.next_back()));
         }
         on?.app().filter(|id| files && apps::opens_files(id)).map(|id| Goal::Open(id.clone()))

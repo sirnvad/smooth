@@ -207,8 +207,15 @@ pub enum Drawn {
     Mark,
     /// The same as four plain squares.
     Squares,
+    /// The apps of a group, small, in so many columns: a picture of each, or its name.
+    Group(Vec<(Option<Rc<Bitmap>>, String)>, usize),
 }
 impl Drawn {
+    /// The icon of a group of these apps.
+    pub fn group(st: &State, apps: &[String]) -> Drawn {
+        let n = st.cfg.groups.cells(apps.len());
+        Drawn::Group(apps.iter().take(n * n).map(|a| (st.app_icon(a), st.app_name(a))).collect(), n)
+    }
     /// Whether it is the sign of Start, which turns while that is open.
     pub fn turns(&self) -> bool {
         matches!(self, Drawn::Mark | Drawn::Squares)
@@ -221,6 +228,14 @@ impl PartialEq for Drawn {
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Mark, Drawn::Mark) | (Drawn::Squares, Drawn::Squares) => true,
+            (Drawn::Group(a, n), Drawn::Group(b, m)) => {
+                let same = |a: &(Option<Rc<Bitmap>>, String), b: &(Option<Rc<Bitmap>>, String)| match (&a.0, &b.0) {
+                    (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+                    (None, None) => a.1 == b.1,
+                    _ => false,
+                };
+                n == m && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+            }
             _ => false,
         }
     }
@@ -490,7 +505,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         // Keep the folder title centred during edits, including selection and IME text.
         let (sh, rtl) = (self.p.shared(), starts_rtl(&shown));
         let wide = sh.typed(&shown, size, 400, rtl);
-        if f == Field::FolderName {
+        if f == Field::FolderName || f == Field::GroupName && size > 15.0 {
             let pad = ((a.w - if shown.is_empty() { self.p.measure(placeholder, size, 400) } else { wide }) / 2.0).max(0.0);
             a.cut_left(pad);
         }
@@ -601,6 +616,21 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Group(apps, n) => {
+            plate(p, c, r, r.h * 0.28, c.raised);
+            let n = *n as f32;
+            let gap = r.w * 0.05;
+            let q = r.inset(r.w * 0.11, r.h * 0.11);
+            let side = (q.w - gap * (n - 1.0)) / n;
+            for (i, (b, name)) in apps.iter().enumerate() {
+                let (x, y) = (i % n as usize, i / n as usize);
+                let r = rect(q.x + x as f32 * (side + gap), q.y + y as f32 * (side + gap), side, side);
+                match b {
+                    Some(b) => p.image_fit(b, r, 1.0),
+                    None => letter(p, c, name, r),
+                }
+            }
+        }
         // Four drops around a point, or four squares; the same in every language.
         Drawn::Mark | Drawn::Squares => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {

@@ -4,7 +4,7 @@ use crate::state::{Act, Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, push, soft_edges, Caret, Frame, Lens, Marquee, Verse, Wave};
+use smooth_compose::parts::{glide, push, soft_edges, Caret, Frame, Lens, Marquee, Verse, Wait, Wave};
 use smooth_compose::play;
 use smooth_compose::reading::reads_rtl;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
@@ -31,6 +31,8 @@ pub struct Cx<'a> {
     pub lens: &'a Lens,
 }
 
+/// How far the outline of a picture that something is held over lies around it.
+const WAIT: f32 = 5.0;
 const TILE: f32 = 480.0;
 /// Where strip `i` begins and how high it is. It ends on a whole pixel, or two strips would share one,
 /// and what is translucent would show a line there.
@@ -476,6 +478,8 @@ pub struct Page {
     turned: bool,
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
+    /// The picture that the held one lies on, and what shows how long that takes.
+    wait: Option<(String, Wait)>,
     pub out: Out,
 }
 
@@ -510,6 +514,7 @@ impl Page {
             gone: vec![],
             turned: false,
             held: None,
+            wait: None,
             out: Out::default(),
         })
     }
@@ -829,8 +834,40 @@ impl Page {
             self.gone.push((self.above.clone(), v, Instant::now() + out));
         }
         self.out.sprites = list;
+        self.place_wait(k)?;
         // New ones came in on top.
         self.raise_held()
+    }
+    /// Around the picture it belongs to.
+    fn place_wait(&self, k: f32) -> Result<()> {
+        if let Some((w, s)) = self.wait.as_ref().and_then(|(key, w)| Some((w, &self.sprites.get(key)?.sprite))) {
+            let r = px(s.r.inset(-WAIT, -WAIT), k);
+            w.visual.SetOffset(Vector3 { X: r.x, Y: r.y, Z: 0.0 })?;
+        }
+        Ok(())
+    }
+    /// The held picture lies on this one, and something comes of it after `time`. It gets smaller, so that the one below
+    /// can be seen; both only after a moment, for on its way along the bar it lies on every one.
+    pub fn wait_on(&mut self, cx: &Cx, key: Option<&str>, time: Duration) -> Result<()> {
+        const MOMENT: Duration = Duration::from_millis(220);
+        if let Some((_, old)) = self.wait.take() {
+            let out = cx.motion.content_in();
+            fade(&old.visual, None, 0.0, out, Duration::ZERO)?;
+            self.gone.push((self.above.clone(), old.visual.cast()?, Instant::now() + out));
+        }
+        let held = self.held.as_ref().and_then(|h| self.sprites.get(h)?.pic.as_ref()).map(|(_, l)| &l.visual);
+        let (small, after) = if key.is_some() { (0.72, MOMENT) } else { (1.0, Duration::ZERO) };
+        if let Some(v) = held {
+            scale(v, None, small, cx.motion.feedback(), after)?;
+        }
+        let Some((key, r)) = key.and_then(|k| Some((k, self.sprites.get(k)?.sprite.r))) else { return Ok(()) };
+        let k = cx.scale;
+        let r = px(r.inset(-WAIT, -WAIT), k);
+        let w = Wait::new(cx.gfx, (r.w, r.h), r.h * 0.3, (2.5 * k).round(), cx.st.pal.accent, time)?;
+        self.above.Children()?.InsertAtBottom(&w.visual)?;
+        fade(&w.visual, Some(0.0), 1.0, cx.motion.content_in(), MOMENT)?;
+        self.wait = Some((key.into(), w));
+        self.place_wait(k)
     }
     fn raise_held(&self) -> Result<()> {
         if let Some((holder, _)) = self.held.as_ref().and_then(|k| self.sprites.get(k)?.pic.as_ref()) {

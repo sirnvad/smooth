@@ -236,7 +236,7 @@ pub fn drag_icon(ui: &Ui, tile: &Tile) {
     match tile {
         Tile::App(id) => app_icon(ui, r, id),
         Tile::Folder(id) => {
-            if let Some(f) = ui.st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(*id)) {
+            if let Some(f) = ui.st.start_pins().folder(*id) {
                 folder_icon(ui, r, f.apps.iter().map(String::as_str));
             }
         }
@@ -286,7 +286,7 @@ fn tile_name(ui: &Ui, r: Rect, name: &str) {
 pub fn paint_tile(ui: &Ui, r: Rect, tile: &Tile, group: Option<&str>) {
     let q = r.inset(4.0, 3.0);
     let icon = tile_icon(q);
-    let pins = ui.st.cfg.bar.start_pins.as_ref();
+    let pins = ui.st.start_pins();
     match (tile, group) {
         (Tile::App(id), None) => {
             app_icon(ui, icon, id);
@@ -295,11 +295,11 @@ pub fn paint_tile(ui: &Ui, r: Rect, tile: &Tile, group: Option<&str>) {
         (Tile::App(id), Some(held)) => {
             folder_icon(ui, icon, [id.as_str(), held].into_iter());
             let base = tr("New folder");
-            let name = pins.map_or_else(|| base.to_owned(), |p| p.folder_name(base));
+            let name = pins.folder_name(base);
             tile_name(ui, r, &name);
         }
         (Tile::Folder(id), _) => {
-            let Some(f) = pins.and_then(|p| p.folder(*id)) else { return };
+            let Some(f) = pins.folder(*id) else { return };
             folder_icon(ui, icon, f.apps.iter().map(String::as_str).chain(group));
             tile_name(ui, r, &f.name);
         }
@@ -313,7 +313,8 @@ fn grid(ui: &mut Ui, a: &mut Rect, folder: Option<u32>) {
     let st = ui.st;
     let cols = cols(st, folder.is_some());
     let drag = st.pin_drag.as_ref().filter(|d| d.folder == folder);
-    let tiles = st.start_pins().tiles(folder).unwrap_or_default();
+    let pins = st.start_pins();
+    let tiles = pins.tiles(folder).unwrap_or_default();
     if tiles.is_empty() && folder.is_none() {
         ui.text(tr("Right-click an app to pin it here"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, ui.c.faint);
     }
@@ -331,7 +332,7 @@ fn grid(ui: &mut Ui, a: &mut Rect, folder: Option<u32>) {
                     ui.spot(q, &st.app_name(id), 16.0, act).alt = Act::Open(What::Menu(Menu::StartApp(id.clone())));
                 }
                 Tile::Folder(id) => {
-                    let Some(f) = st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(*id)) else { continue };
+                    let Some(f) = pins.folder(*id) else { continue };
                     let s = ui.spot(q, &f.name, 16.0, act);
                     s.alt = Act::Open(What::Menu(Menu::StartFolder(*id)));
                     s.detail = tr("Folder").into();

@@ -176,16 +176,21 @@ pub fn fit_apps(count: usize, slot: f32, pad: f32, room: f32) -> usize {
 }
 
 /// Where a dragged thing belongs, given the centres of all things in order (its own included).
-/// A neighbour gives way only once the pointer passes its centre.
-pub fn drop_index(centres: &[f32], from: usize, x: f32) -> usize {
+/// A neighbour gives way only once the pointer is so far past its centre.
+pub fn drop_index(centres: &[f32], from: usize, x: f32, past: f32) -> usize {
     let mut i = from;
-    while i + 1 < centres.len() && x > centres[i + 1] {
+    while i + 1 < centres.len() && x > centres[i + 1] + past {
         i += 1;
     }
-    while i > 0 && x < centres[i - 1] {
+    while i > 0 && x < centres[i - 1] - past {
         i -= 1;
     }
     i
+}
+/// Which of the others a dragged thing lies on: the pointer is so near to its centre. With the same distance for
+/// `drop_index`, that one stays where it is meanwhile.
+pub fn lies_on(centres: &[f32], from: usize, x: f32, near: f32) -> Option<usize> {
+    centres.iter().position(|c| (x - c).abs() <= near).filter(|i| *i != from)
 }
 
 /// `now` is a new order for some of `all`: they share the places they had, and those that are new come last.
@@ -421,12 +426,29 @@ mod tests {
         assert_eq!(fit_apps(3, 40.0, 10.0, 0.0), 0);
     }
     #[test]
+    fn what_lies_on_another_does_not_push_it_away() {
+        let c = [20.0, 60.0, 100.0, 140.0];
+        for x in 0..200 {
+            let x = x as f32;
+            let (on, to) = (lies_on(&c, 1, x, 12.0), drop_index(&c, 1, x, 12.0));
+            // Held over a neighbour, both stay. Farther than that it is the next one's turn.
+            match on {
+                Some(2) => assert_eq!(to, 1, "{x}"),
+                Some(0) => assert_eq!(to, 1, "{x}"),
+                Some(i) => assert_eq!((i, to), (3, 2), "{x}"),
+                None => {}
+            }
+        }
+        assert_eq!((lies_on(&c, 1, 60.0, 12.0), lies_on(&c, 1, 80.0, 12.0), lies_on(&c, 1, 90.0, 12.0)), (None, None, Some(2)));
+        assert_eq!((drop_index(&c, 1, 113.0, 12.0), drop_index(&c, 1, 7.0, 12.0)), (2, 0));
+    }
+    #[test]
     fn neighbours_wait_for_the_pointer() {
         let c = [20.0, 60.0, 100.0, 140.0];
-        assert_eq!(drop_index(&c, 1, 95.0), 1);
-        assert_eq!(drop_index(&c, 1, 101.0), 2);
-        assert_eq!(drop_index(&c, 1, 500.0), 3);
-        assert_eq!(drop_index(&c, 3, 19.0), 0);
+        assert_eq!(drop_index(&c, 1, 95.0, 0.0), 1);
+        assert_eq!(drop_index(&c, 1, 101.0, 0.0), 2);
+        assert_eq!(drop_index(&c, 1, 500.0, 0.0), 3);
+        assert_eq!(drop_index(&c, 3, 19.0, 0.0), 0);
         let mut v = vec![1, 2, 3, 4];
         move_item(&mut v, 0, 2);
         assert_eq!(v, [2, 3, 1, 4]);

@@ -9,6 +9,7 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
+use smooth_core::groups::{self, Groups};
 use smooth_core::i18n::{comma, pair, plural, span, tr};
 use smooth_core::stash::StashKind;
 use smooth_core::usage::{seats, Plan, Window};
@@ -998,6 +999,9 @@ pub struct AppButton {
 }
 pub fn button(st: &State, t: &smooth_core::tasks::Task) -> AppButton {
     let id = t.id.clone();
+    if let Some(n) = groups::of(&id) {
+        return AppButton { name: st.app_name(&id), act: Act::Toggle(What::Group(n)), key: id, menu: Act::Open(What::Menu(Menu::Group(n))) };
+    }
     match st.one(t) {
         Some(w) => AppButton { name: w.title.clone(), act: Act::One(id.clone(), w.hwnd), key: st.icon_of(&id, w.hwnd), menu: Act::Open(What::Menu(Menu::One(id, w.hwnd))) },
         None => AppButton { name: st.app_name(&id), act: Act::App(id.clone()), key: id.clone(), menu: Act::Open(What::Menu(Menu::App(id))) },
@@ -1074,9 +1078,13 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 _ => String::new(),
             };
             let icon = place(r, icon, edge);
-            let draw = match st.app_icon(&t.id) {
-                Some(b) => Drawn::Icon(b, 1.0),
-                None => Drawn::Letter(name),
+            let group = groups::of(&t.id).and_then(|id| st.cfg.groups.list.group(id));
+            if group.is_some() {
+                s.detail = tr("App group").into();
+            }
+            let draw = match group {
+                Some(g) => Drawn::group(st, &g.apps),
+                None => st.app_icon(&t.id).map_or(Drawn::Letter(name), |b| Drawn::Icon(b, 1.0)),
             };
             ui.out.sprites.push(Sprite { key: key.clone(), r: icon, draw, badge, magnify: true });
             if alert {

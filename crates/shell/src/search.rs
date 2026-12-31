@@ -106,7 +106,7 @@ fn app_actions(st: &State, id: &str, app: Option<&App>) -> [Vec<(char, &'static 
     }
     let mut v = vec![];
     let pinned = st.pins().iter().any(|p| p == id);
-    let start = st.cfg.bar.start_pins.as_ref().map_or(pinned, |pins| pins.contains(id));
+    let start = st.start_pins().contains(id);
     // One that is hidden from the bar is not there, pinned or not.
     let bar = pinned && !st.cfg.bar.hidden_apps.iter().any(|h| h == id);
     v.push(if start { (g::UNPIN, tr("Unpin from Start"), Act::StartPin(id.into(), false)) } else { (g::PIN, tr("Pin to Start"), Act::StartPin(id.into(), true)) });
@@ -422,7 +422,7 @@ mod tests {
         st.results = results(&st, "notep");
         let can = |st: &State, on: bool| st.results[0].more.iter().any(|m| matches!(&m.2, Act::StartPin(id, x) if id == "notepad" && *x == on));
         assert!(can(&st, true) && !can(&st, false));
-        st.cfg.bar.start_pins = Some(smooth_core::start::StartPins::from_bar(&["notepad".into()]));
+        st.cfg.bar.start_pins = Some(smooth_core::start::StartPins::from_bar(&["notepad".into()], &[]));
         pins_changed(&mut st);
         assert!(can(&st, false) && !can(&st, true));
         let pins = st.cfg.bar.start_pins.as_mut().unwrap();

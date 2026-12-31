@@ -2,6 +2,7 @@
 use crate::agents::Maker;
 use crate::color::Color;
 use crate::feeds::Town;
+use crate::groups::{self, Group, Groups as _};
 use crate::stash::Stash;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -21,6 +22,18 @@ macro_rules! choice {
 choice!(
     /// Where on the screen the bar is. At the left and the right it stands upright.
     Edge { Bottom, Top, Left, Right }
+);
+choice!(
+    /// What opens a group of apps on the bar. A click always does.
+    OpenOn { Hover, Click }
+);
+choice!(
+    /// How many small icons the icon of a group has: as many as its apps need, or always the same.
+    GroupIcon { Auto, Two, Three }
+);
+choice!(
+    /// The columns of an open group: as many as its apps need, or always the same.
+    GroupColumns { Auto, Two, Three, Four }
 );
 choice!(
     /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
@@ -321,6 +334,7 @@ pub struct Config {
     pub general: General,
     pub look: Look,
     pub bar: Bar,
+    pub groups: GroupsCfg,
     pub switcher: Switcher,
     pub quick: QuickCfg,
     pub status: Status,
@@ -444,6 +458,47 @@ pub struct Switcher {
     pub same_app: bool,
 }
 
+/// Apps that share a button on the bar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GroupsCfg {
+    pub open: OpenOn,
+    pub icon: GroupIcon,
+    pub columns: GroupColumns,
+    /// The names of the apps below their icons, in an open group.
+    pub names: bool,
+    /// Holding an app over another one on the bar groups the two.
+    pub by_drag: bool,
+    /// Those on the bar are among its pins.
+    pub list: Vec<Group>,
+}
+impl Default for GroupsCfg {
+    fn default() -> Self {
+        Self { open: OpenOn::Hover, icon: GroupIcon::Auto, columns: GroupColumns::Auto, names: true, by_drag: true, list: vec![] }
+    }
+}
+impl GroupsCfg {
+    /// The columns of the small icons in the icon of a group with so many apps.
+    pub fn cells(&self, apps: usize) -> usize {
+        let chosen = match self.icon {
+            GroupIcon::Auto => None,
+            GroupIcon::Two => Some(2),
+            GroupIcon::Three => Some(3),
+        };
+        groups::cells(apps, chosen)
+    }
+    /// The columns of an open group with so many apps.
+    pub fn columns(&self, apps: usize) -> usize {
+        let chosen = match self.columns {
+            GroupColumns::Auto => None,
+            GroupColumns::Two => Some(2),
+            GroupColumns::Three => Some(3),
+            GroupColumns::Four => Some(4),
+        };
+        groups::columns(apps, chosen)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
@@ -542,7 +597,7 @@ pub struct Bar {
     /// Apps whose windows are shown even if they ask to be left out.
     pub always_show: Vec<String>,
     pub icons: BTreeMap<String, String>,
-    /// The profiles of browsers among the pins and `hidden_apps`, for when they have no window to ask.
+    /// The profiles of browsers among the pins, the groups and `hidden_apps`, for when they have no window to ask.
     pub profiles: BTreeMap<String, Profile>,
     /// Start follows the bar until its first edit.
     pub start_button: StartButton,
@@ -741,7 +796,7 @@ impl Bar {
             self.place_tray();
         }
     }
-    fn repair(&mut self) {
+    fn repair(&mut self, groups: &[Group]) {
         let mut seen = std::collections::HashSet::new();
         // Who puts an island at one end by hand need not take it out of the middle.
         for z in [Zone::Left, Zone::Right, Zone::Middle] {
@@ -758,7 +813,7 @@ impl Bar {
         }
         self.screens.retain(|_, s| *s != OnScreen::default());
         let (pins, hidden, start) = (&self.pins, &self.hidden_apps, &self.start_pins);
-        self.profiles.retain(|id, _| pins.iter().flatten().chain(hidden).any(|p| p == id) || start.as_ref().is_some_and(|s| s.contains(id)));
+        self.profiles.retain(|id, _| pins.iter().flatten().chain(hidden).chain(groups.iter().flat_map(|g| &g.apps)).any(|p| p == id) || start.as_ref().is_some_and(|s| s.contains(id)));
         for keys in [&mut self.tray_pins, &mut self.tray_order, &mut self.tray_hidden] {
             let mut seen = std::collections::HashSet::new();
             *keys = keys.iter().map(|k| lasting(k)).filter(|k| seen.insert(k.clone())).collect();
@@ -1371,6 +1426,7 @@ impl Config {
             general: section(&t, "general"),
             look: section(&t, "look"),
             bar: section(&t, "bar"),
+            groups: section(&t, "groups"),
             switcher: section(&t, "switcher"),
             quick: section(&t, "quick"),
             status: section(&t, "status"),
@@ -1413,7 +1469,11 @@ impl Config {
         }
         let size = &mut self.general.size;
         *size = if size.is_finite() { size.clamp(General::SIZE_MIN, General::SIZE_MAX).round() } else { 100.0 };
-        self.bar.repair();
+        self.groups.list.repair();
+        if let Some(pins) = &mut self.bar.pins {
+            groups::tidy(&self.groups.list, pins);
+        }
+        self.bar.repair(&self.groups.list);
         let mut seen = std::collections::HashSet::new();
         self.quick.tiles.retain(|t| seen.insert(*t));
         if let Some(pins) = &mut self.bar.start_pins {
@@ -1640,6 +1700,25 @@ mod tests {
     }
 
     #[test]
+    fn groups_outlive_a_restart() {
+        let mut c = Config::default();
+        c.bar.pins = Some(vec!["x".into(), "group:1".into()]);
+        c.bar.profiles.insert("a".into(), Profile { name: "Work".into(), ..Default::default() });
+        c.groups.list = vec![Group { id: 1, name: "Nhóm = \"một\"".into(), apps: vec!["a".into(), r"C:\b.exe".into()] }, Group { id: 2, name: "Off the bar".into(), apps: vec![] }];
+        (c.groups.open, c.groups.columns) = (OpenOn::Click, GroupColumns::Four);
+        assert_eq!(Config::parse(&c.text().unwrap()), c);
+        // One bad entry costs only itself, and a pin never leads to a group that is not there.
+        let c = Config::parse("[bar]\npins = [\"a\", \"group:1\", \"group:2\"]\n[groups]\nopen = \"wink\"\n[[groups.list]]\nid = 1\nname = \"One\"\napps = [\"b\"]\n[[groups.list]]\nid = \"two\"");
+        assert_eq!((c.groups.open, c.groups.list.len(), c.bar.pins), (OpenOn::Hover, 1, Some(vec!["a".into(), "group:1".into()])));
+    }
+
+    #[test]
+    fn a_file_from_before_there_were_groups_reads_as_ever() {
+        let c = Config::parse("[bar]\npins = [\"a\", \"b\"]\nicon_size = 30.0");
+        assert_eq!((c.bar.pins, c.bar.icon_size, c.groups), (Some(vec!["a".into(), "b".into()]), 30.0, GroupsCfg::default()));
+    }
+
+    #[test]
     fn the_pill_greets_unless_told_otherwise() {
         assert_eq!(Config::parse("[pill]\nat_rest = \"fireworks\"").pill.at_rest, AtRest::Greeting);
         let mut c = Config::default();
@@ -1727,7 +1806,7 @@ mod tests {
         assert_eq!((&c.left[..], &c.order[..]), (&[Pill, Tray, Apps][..], &[Disk][..]));
         // What the bar cannot do without comes back into the middle.
         c.left.clear();
-        c.repair();
+        c.repair(&[]);
         assert_eq!(c.order, [Pill, Disk, Apps]);
         let all = Config { bar: c, ..Default::default() };
         assert_eq!(Config::parse(&toml::to_string_pretty(&all).unwrap()), all);

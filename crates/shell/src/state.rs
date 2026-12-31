@@ -8,6 +8,7 @@ use smooth_core::config::{Agents, Animations, AppsOn, AtRest, Border, Calendar, 
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
+use smooth_core::groups::{self, Groups};
 use smooth_core::habits::Habits;
 use smooth_core::i18n::{self, tr};
 use smooth_core::ics::Event;
@@ -51,7 +52,9 @@ pub enum What {
     Weather,
     /// The windows of one app.
     Windows(String),
-    /// One of them, taken from there by the pointer.
+    /// The apps that share a button on the bar.
+    Group(u32),
+    /// A window, taken from its preview by the pointer.
     Carried(isize),
     Menu(Menu),
     Tip(String),
@@ -77,6 +80,8 @@ pub enum Menu {
     App(String),
     /// An app with an icon for each window, and this one.
     One(String, isize),
+    /// A group of apps on the bar or in the settings.
+    Group(u32),
     StartApp(String),
     StartFolder(u32),
     /// The letters all apps begin with.
@@ -137,6 +142,8 @@ pub enum Page {
     Islands,
     /// Their icons on the bar, their windows and the switching between them.
     Apps,
+    /// Apps that share a button.
+    Groups,
     Home,
     Quick,
     Search,
@@ -148,8 +155,23 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 14] =
-        [Page::General, Page::Look, Page::Bar, Page::Islands, Page::Apps, Page::Home, Page::Quick, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 15] = [
+        Page::General,
+        Page::Look,
+        Page::Bar,
+        Page::Islands,
+        Page::Apps,
+        Page::Groups,
+        Page::Home,
+        Page::Quick,
+        Page::Search,
+        Page::Alerts,
+        Page::Keys,
+        Page::Ai,
+        Page::Feeds,
+        Page::Privacy,
+        Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -166,6 +188,9 @@ pub enum Tab {
 pub enum Field {
     Search,
     FolderName,
+    GroupName,
+    /// The search for an app to put into a group.
+    GroupApps,
     Todo,
     Agenda,
     Timer,
@@ -232,6 +257,33 @@ impl Act {
             _ => None,
         }
     }
+    /// What a button on the bar is among the pins: an app or a group.
+    pub fn pin(&self) -> Option<String> {
+        match self {
+            Act::Toggle(What::Group(id)) => Some(groups::key(*id)),
+            a => a.app().cloned(),
+        }
+    }
+}
+
+/// What is done with groups of apps.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Grouping {
+    /// Write another name, where the group is open.
+    Name(u32),
+    /// Show it in the settings, or none any more.
+    Edit(Option<u32>),
+    /// Without the group, its apps are on the bar by themselves.
+    Ungroup(u32),
+    Delete(u32),
+    Out(String),
+    Into(String, u32),
+    /// In the settings: an app for the group that is shown there, or for a new one.
+    Pick(String),
+    /// Make a group of the apps that were picked.
+    New,
+    /// Put apps of a kind together: only those on the bar, or all there are.
+    Gather(bool),
 }
 
 /// What happens when something is clicked.
@@ -264,6 +316,7 @@ pub enum Act {
     Ungroup(u32),
     /// Put an app into a folder, or into a new one together with another.
     Group(String, Tile),
+    Grouping(Grouping),
     /// Take over what is pinned in the Start menu of Windows.
     TakePins,
     /// Open or close a folder in the list of all apps.
@@ -750,6 +803,11 @@ pub struct State {
     pub field: Option<Field>,
     pub results: Vec<Hit>,
     pub start_folder: Option<u32>,
+    /// The group whose name can be changed, which is also the one the settings show, and the apps picked there for a new one.
+    pub group: Option<u32>,
+    pub picked: Vec<String>,
+    /// The settings were opened for that group, so they begin with it.
+    pub at_group: bool,
     /// The folders that are open in the list of all apps.
     pub open_folders: std::collections::BTreeSet<String>,
     pub pin_drag: Option<smooth_core::start::Drag>,
@@ -947,6 +1005,9 @@ impl State {
             field: None,
             results: vec![],
             start_folder: None,
+            group: None,
+            picked: vec![],
+            at_group: false,
             open_folders: Default::default(),
             pin_drag: None,
             clips: vec![],
@@ -1150,6 +1211,9 @@ impl State {
         smooth_core::tasks::match_app("", &exe, &apps).map_or(exe, |i| self.apps[i].id.clone())
     }
     pub fn app_name(&self, id: &str) -> String {
+        if let Some(g) = groups::of(id).and_then(|id| self.cfg.groups.list.group(id)) {
+            return g.name.clone();
+        }
         if let Some(a) = self.app(id) {
             return a.name.clone();
         }
@@ -1169,10 +1233,15 @@ impl State {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
     pub fn start_pins(&self) -> StartPins {
-        self.cfg.bar.start_pins.clone().unwrap_or_else(|| StartPins::from_bar(self.pins()))
+        self.cfg.bar.start_pins.clone().unwrap_or_else(|| StartPins::from_bar(self.pins(), &self.cfg.groups.list))
     }
-    pub fn start_folder(&self) -> Option<&Folder> {
-        self.cfg.bar.start_pins.as_ref()?.folder(self.start_folder?)
+    pub fn start_folder(&self) -> Option<Folder> {
+        let id = self.start_folder?;
+        self.start_pins().folder(id).cloned()
+    }
+    /// The group the settings show.
+    pub fn edited(&self) -> Option<&groups::Group> {
+        self.cfg.groups.list.group(self.group?)
     }
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {

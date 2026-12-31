@@ -725,6 +725,18 @@ impl Overlay {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
 
         // What floats: at most one popover, one sheet, one menu, one tooltip.
+        // A group opens above its button, wherever that has gone since it was clicked.
+        let panel = panel.map(|p| {
+            let button = |id| {
+                let bar = self.surface(Slot::Bar(Island::Apps))?;
+                let s = bar.page.out.spots.iter().find(|s| matches!(&s.act, Act::Toggle(What::Group(g)) if *g == id))?;
+                Some(s.r.offset(bar.rect.x, bar.rect.y))
+            };
+            match p.what {
+                What::Group(id) => Panel { from: button(id).unwrap_or(p.from), ..p },
+                _ => p,
+            }
+        });
         let floating =
             |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet).map(|p| Panel { from: layout::anchored(&p.what, p.from, &places), ..p });
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
@@ -761,7 +773,7 @@ impl Overlay {
                     let r = rect_of(&p);
                     let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
                     // From one app to the next the pointer is waiting for the pictures.
-                    let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
+                    let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_) | What::Group(_), What::Windows(_) | What::Group(_)));
                     note(s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) }));
                 }
                 (None, Some(p)) => {

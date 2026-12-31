@@ -3,6 +3,15 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## Next
+
+### New
+
+- Apps on the bar can share a button, like a folder on a phone. Hold an app over another one for 3 seconds, and the two become a
+  group with a name. Point at the group or click it to open it. An app that runs has its own button next to it, as before.
+- *Settings → App groups* has all your groups and all your apps. There you can make groups, change them, put them on the bar or take them
+  off it, and let Smooth put apps of the same kind together.
+
 ## 0.7.1
 
 ### Fixed

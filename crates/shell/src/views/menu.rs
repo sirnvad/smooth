@@ -4,6 +4,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_core::config::{AtRest, Bar, Calendar, Config, DateShows, Detail, Engine};
+use smooth_core::groups::{self, Groups};
 use smooth_core::i18n::tr;
 use smooth_core::jumps;
 use smooth_core::removal::{self, Remove};
@@ -56,7 +57,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             let game = id.starts_with("steam:");
             let mut v = vec![];
             // Above the rest, as on the taskbar of Windows. The other lines need about 400 pixels.
-            let most = (((ctx.h - 480.0) / ROW) as usize).clamp(3, 12);
+            let most = (((ctx.h - 480.0 - 3.0 * ROW) / ROW) as usize).clamp(3, 12);
             for group in jumps::fit(&st.jumps, most, &["New window", tr("New window")]) {
                 let glyph = if group.title.is_empty() { g::RIGHT } else { g::CLOCK };
                 if !group.title.is_empty() {
@@ -86,6 +87,13 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v.push(None);
             v.push(if t.is_some_and(|t| t.pinned) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
+            let groups = &st.cfg.groups.list;
+            if groups.holding(id).is_some() {
+                v.push(i(g::BACK, tr("Move out of group"), Act::Grouping(Grouping::Out(id.clone()))));
+            } else {
+                // What dragging does, for the keyboard.
+                v.extend(groups.iter().take(3).map(|x| i(g::FOLDER, &tr("Move to {}").replacen("{}", &x.name, 1), Act::Grouping(Grouping::Into(id.clone(), x.id)))));
+            }
             v.push(i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone())));
             if st.cfg.bar.icons.contains_key(id) {
                 v.push(i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone())));
@@ -107,6 +115,21 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             if st.windows_on(id, ctx.monitor).len() > 1 {
                 v.push(i(g::CLOSE, tr("Close window"), Act::CloseWindow(*window)));
             }
+            v
+        }
+        Menu::Group(id) => {
+            let key = groups::key(*id);
+            let act = |g| Act::Grouping(g);
+            let mut v = vec![];
+            let on = st.pins().contains(&key);
+            if on {
+                v.push(i(g::FOLDER, tr("Open"), Act::Open(What::Group(*id))));
+                v.push(i(g::EDIT, tr("Rename"), act(Grouping::Name(*id))));
+            }
+            v.push(i(g::SETTINGS, tr("Edit group"), act(Grouping::Edit(Some(*id)))));
+            v.push(None);
+            v.push(if on { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(key)) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(key)) });
+            v.push(i(g::APPS, tr("Ungroup"), act(Grouping::Ungroup(*id))));
             v
         }
         Menu::StartApp(id) => {

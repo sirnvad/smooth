@@ -6,6 +6,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
+use smooth_core::groups::{key, Groups};
 use smooth_core::i18n::{capital, english, percent, plural, tr, weekday_alone};
 use smooth_core::release::Version;
 use smooth_core::search::mentions;
@@ -28,6 +29,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Bar => (g::BAR, tr("Bar")),
         Page::Islands => (g::ISLANDS, tr("Islands")),
         Page::Apps => (g::APPS, tr("Apps and windows")),
+        Page::Groups => (g::FOLDER, tr("App groups")),
         Page::Home => (g::HOME, tr("Home panel")),
         Page::Quick => (g::SLIDERS, tr("Quick settings")),
         Page::Search => (g::SEARCH, tr("Start and search")),
@@ -433,6 +435,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "switcher.by_click",
             "switcher.this_screen",
         ],
+        Page::Groups => &["groups.open", "groups.icon", "groups.columns", "groups.names", "groups.by_drag"],
         Page::Home => &[
             "home.media",
             "home.timer",
@@ -511,6 +514,7 @@ fn page_rows(l: &mut List, p: Page) {
         Page::Bar => bar(l),
         Page::Islands => islands(l),
         Page::Apps => apps(l),
+        Page::Groups => groups(l),
         Page::Home => home(l),
         Page::Quick => quick(l),
         Page::Search => search(l),
@@ -966,6 +970,180 @@ fn apps(l: &mut List) {
             None => "",
         };
         l.switch(&st.app_name(id), sub, on, Act::Set(Rc::new(move |c| if on { c.bar.always_show.retain(|x| *x != k) } else { c.bar.always_show.push(k.clone()) })));
+    }
+}
+
+fn groups(l: &mut List) {
+    let st = l.ui.st;
+    let cfg = &st.cfg;
+    l.section(tr("On the bar"));
+    l.pick(tr("Open a group"), "", picks!(cfg.groups.open, groups.open; tr("By pointing") => OpenOn::Hover, tr("By clicking") => OpenOn::Click));
+    let icon = picks!(cfg.groups.icon, groups.icon; tr("Automatic") => GroupIcon::Auto, "2 × 2" => GroupIcon::Two, "3 × 3" => GroupIcon::Three);
+    l.pick(tr("Icon of a group"), "", icon);
+    let columns = picks!(cfg.groups.columns, groups.columns; tr("Automatic") => GroupColumns::Auto, "2 × 2" => GroupColumns::Two, "3 × 3" => GroupColumns::Three, "4 × 4" => GroupColumns::Four);
+    l.pick(tr("Apps in an open group"), "", columns);
+    l.toggle(tr("Names below the apps"), "", cfg.groups.names, |c| c.groups.names ^= true);
+    l.toggle(tr("Group by dragging"), tr("Hold an app over another one for 3 seconds"), cfg.groups.by_drag, |c| c.groups.by_drag ^= true);
+    l.section(tr("Automatic groups"));
+    let sub = tr("Puts apps of the same kind together");
+    l.button(tr("Apps on the bar"), sub, tr("Put together"), Act::Grouping(Grouping::Gather(true)));
+    l.button(tr("All apps"), sub, tr("Put together"), Act::Grouping(Grouping::Gather(false)));
+    // What follows is no setting that could be found.
+    if l.find.is_some() {
+        return;
+    }
+    if st.at_group && !l.dry {
+        let mut from = l.a;
+        l.ui.out.centre = Some(from.cut_top(500.0));
+    }
+    l.section(tr("Your groups"));
+    shelf(l);
+    if let Some(g) = st.edited() {
+        editor(l, g);
+    }
+    l.section(tr("Apps on this computer"));
+    match st.edited() {
+        Some(g) => l.note(&tr("Click an app to put it into {} or to take it out.").replace("{}", &g.name)),
+        None => l.note(tr("Choose apps and click New group.")),
+    }
+    drawer(l);
+}
+
+/// Tiles are so high, and so many are next to each other.
+const SHELF: (f32, usize) = (106.0, 5);
+
+/// All groups, as on the screen of a phone, and a place to begin a new one.
+fn shelf(l: &mut List) {
+    let st = l.ui.st;
+    let c = l.ui.c;
+    let all = &st.cfg.groups.list;
+    let mut a = l.a.cut_top(SHELF.0 * (all.len() / SHELF.1 + 1) as f32);
+    if l.dry {
+        return;
+    }
+    let ui = &mut *l.ui;
+    let mut tiles = all.iter().map(Some).chain([None]);
+    while a.h > 1.0 {
+        for r in a.cut_top(SHELF.0).columns(SHELF.1, 0.0) {
+            let Some(g) = tiles.next() else { return };
+            let r = r.inset(4.0, 3.0);
+            let icon = rect(r.cx() - 27.0, r.y + 10.0, 54.0, 54.0);
+            let name = rect(r.x + 5.0, icon.bottom() + 8.0, r.w - 10.0, 20.0);
+            let Some(g) = g else {
+                if st.picked.is_empty() {
+                    ui.plate(icon, 15.0, c.card);
+                    ui.p.icon(g::ADD, icon, 18.0, c.dim);
+                } else {
+                    draw_sprite(ui.p, &c, &Drawn::group(st, &st.picked), icon);
+                }
+                ui.spot(r, tr("New group"), ROW_RADIUS, Act::Grouping(Grouping::New));
+                ui.center(tr("New group"), name, 12.0, if st.picked.is_empty() { 400 } else { 600 }, if st.picked.is_empty() { c.dim } else { c.accent });
+                return;
+            };
+            let on = st.group == Some(g.id);
+            if on {
+                ui.chosen(r, ROW_RADIUS, 0.16);
+            }
+            draw_sprite(ui.p, &c, &Drawn::group(st, &g.apps), icon);
+            let s = ui.spot(r, &g.name, ROW_RADIUS, Act::Grouping(Grouping::Edit((!on).then_some(g.id))));
+            s.alt = Act::Open(What::Menu(Menu::Group(g.id)));
+            s.role = Role::Radio(on);
+            s.detail = tr("App group").into();
+            ui.center(&g.name, name, 12.0, if on { 600 } else { 400 }, c.text);
+        }
+    }
+}
+
+/// What can be changed about one group.
+fn editor(l: &mut List, g: &smooth_core::groups::Group) {
+    const CELL: f32 = 58.0;
+    let st = l.ui.st;
+    let c = l.ui.c;
+    let cols = ((l.a.w - 2.0 * 12.0) / CELL) as usize;
+    let rows = g.apps.len().div_ceil(cols);
+    let r = l.a.cut_top(56.0 + rows as f32 * CELL + if rows > 0 { 8.0 } else { 0.0 }).inset(0.0, 3.0);
+    if !l.dry {
+        let ui = &mut *l.ui;
+        ui.plate(r, ROW_RADIUS, c.card);
+        let mut a = r.inset(12.0, 8.0);
+        let mut top = a.cut_top(34.0);
+        for (label, act) in [(tr("Delete"), Grouping::Delete(g.id)), (tr("Ungroup"), Grouping::Ungroup(g.id))] {
+            let w = ui.p.measure(label, 13.0, 600) + 28.0;
+            ui.button(top.cut_right(w), None, label, Kind::Normal, Act::Grouping(act)).detail = g.name.clone();
+            top.cut_right(8.0);
+        }
+        ui.field(top, Field::GroupName, tr("Group name"), Some(g::EDIT), 13.5);
+        a.cut_top(8.0);
+        for row in g.apps.chunks(cols) {
+            let mut line = a.cut_top(CELL);
+            for id in row {
+                let r = line.cut_left(CELL);
+                let name = st.app_name(id);
+                let icon = r.center(38.0, 38.0);
+                ui.picture(&IconRef::App(id.clone()), icon);
+                let x = rect(icon.right() - 9.0, icon.y - 6.0, 16.0, 16.0);
+                ui.p.fill(x, 8.0, c.solid);
+                ui.plate(x, 8.0, c.raised);
+                ui.p.icon(g::CLOSE, x, 8.0, c.text);
+                let s = ui.spot(r.inset(2.0, 2.0), &name, 12.0, Act::Grouping(Grouping::Pick(id.clone())));
+                s.detail = tr("Remove").into();
+                s.tip = Some(name);
+            }
+        }
+    }
+    if !g.apps.is_empty() {
+        let key = key(g.id);
+        let on = st.pins().contains(&key);
+        l.switch(tr("On the bar"), "", on, if on { Act::Unpin(key) } else { Act::Pin(key) });
+    }
+}
+
+/// All apps there are, to choose from.
+fn drawer(l: &mut List) {
+    const TILE: f32 = 92.0;
+    let st = l.ui.st;
+    let c = l.ui.c;
+    let r = l.a.cut_top(44.0).inset(0.0, 4.0);
+    if !l.dry {
+        l.ui.field(r, Field::GroupApps, tr("Find an app"), Some(g::SEARCH), 13.0);
+    }
+    let query = st.draft(Field::GroupApps);
+    let apps: Vec<_> = st.apps.iter().filter(|a| query.trim().is_empty() || mentions(query, &[&a.name])).collect();
+    if apps.is_empty() {
+        return l.note(tr("Nothing found"));
+    }
+    let mut a = l.a.cut_top(TILE * apps.len().div_ceil(SHELF.1) as f32);
+    if l.dry {
+        return;
+    }
+    let ui = &mut *l.ui;
+    for row in apps.chunks(SHELF.1) {
+        for (app, r) in row.iter().zip(a.cut_top(TILE).columns(SHELF.1, 0.0)) {
+            let r = r.inset(4.0, 3.0);
+            // Those out of sight need no names or pictures, only places.
+            let home = st.cfg.groups.list.holding(&app.id);
+            let on = match st.group {
+                Some(id) => home.is_some_and(|g| g.id == id),
+                None => st.picked.contains(&app.id),
+            };
+            let s = ui.spot(r, &app.name, ROW_RADIUS, Act::Grouping(Grouping::Pick(app.id.clone())));
+            s.role = Role::Toggle(on);
+            s.detail = home.map_or(String::new(), |g| g.name.clone());
+            if on {
+                ui.chosen(r, ROW_RADIUS, 0.16);
+            }
+            let icon = rect(r.cx() - 18.0, r.y + 8.0, 36.0, 36.0);
+            ui.picture(&IconRef::App(app.id.clone()), icon);
+            if on {
+                let x = rect(icon.right() - 8.0, icon.y - 5.0, 17.0, 17.0);
+                ui.p.fill(x, 8.5, c.accent);
+                ui.p.icon(g::CHECK, x, 9.0, c.on_accent);
+            }
+            ui.center(&app.name, rect(r.x + 4.0, icon.bottom() + 5.0, r.w - 8.0, 17.0), 11.5, 400, c.text);
+            if let Some(g) = home {
+                ui.center(&g.name, rect(r.x + 4.0, icon.bottom() + 20.0, r.w - 8.0, 15.0), 10.5, 400, c.faint);
+            }
+        }
     }
 }
 
@@ -1459,6 +1637,7 @@ mod tests {
             "feeds.calendars",
             "ai.sources",
             "ai.accounts",
+            "groups.list",
         ];
         let on_pages = reset(Page::About).1;
         let mut all: Vec<&str> = on_pages.iter().chain(&stays).copied().collect();

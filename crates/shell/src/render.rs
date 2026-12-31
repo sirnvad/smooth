@@ -265,6 +265,40 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Start
         }
+        "bar-groups" | "group" | "group-rename" | "group-large" | "group-plain" | "menu-group" | "groups-edit" | "groups-pick" | "groups-find" => {
+            use smooth_core::groups::{key, Group};
+            let some = |v: &[usize]| v.iter().map(|i| st.apps[*i].id.clone()).collect::<Vec<_>>();
+            let group = |id, name: &str, apps| Group { id, name: name.into(), apps };
+            let mut list = vec![group(1, tr("Office"), some(&[1, 2, 6])), group(2, tr("Internet"), some(&[5, 7, 0, 3, 4]))];
+            if name == "group-large" {
+                list[1].apps = (0..18).map(|i| st.apps.get(i).map_or(format!("App {i}"), |a| a.id.clone())).collect();
+            }
+            if name == "groups-pick" {
+                (list[1].apps, st.picked) = (some(&[5]), some(&[0, 3]));
+            }
+            st.cfg.groups.names = name != "group-plain";
+            st.tasks.insert(1, Task { id: key(1), windows: vec![], pinned: true });
+            st.tasks.insert(2, Task { id: key(2), windows: vec![], pinned: true });
+            st.cfg.bar.pins = Some(st.tasks.iter().filter(|t| t.pinned).map(|t| t.id.clone()).collect());
+            st.cfg.groups.list = list;
+            if matches!(name, "group-rename" | "groups-edit") {
+                let id = if name == "groups-edit" { 2 } else { 1 };
+                let mut field = TextBox::new(&st.app_name(&key(id)));
+                field.select_all();
+                (st.group, st.field) = (Some(id), (name == "group-rename").then_some(Field::GroupName));
+                st.drafts.insert(Field::GroupName, field);
+            }
+            if name == "groups-find" {
+                st.drafts.insert(Field::GroupApps, TextBox::new("no"));
+            }
+            match name {
+                "bar-groups" => return Some(vec![]),
+                "menu-group" => What::Menu(Menu::Group(1)),
+                "group" | "group-rename" => What::Group(1),
+                "group-large" | "group-plain" => What::Group(2),
+                _ => What::Settings(Page::Groups),
+            }
+        }
         "start-new-folder" | "start-insert" => {
             use smooth_core::start::{Drag, Tile, Zone};
             let mut d = Drag::new(&st.start_pins(), None, &Tile::App(st.taskbar_pins[3].clone()))?;
